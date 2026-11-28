@@ -84,6 +84,7 @@ func filterCombatLog(r io.Reader, census combatCensus) ([]byte, int, error) {
 			}
 			continue
 		}
+		blankCombatPlayerNames(f)
 		switch event {
 		case "COMBAT_LOG_VERSION":
 			version = f[1]
