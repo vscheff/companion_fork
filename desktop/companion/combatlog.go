@@ -112,6 +112,7 @@ func exportCombatLog(r io.Reader, census combatCensus) (combatLogExport, error) 
 			}
 			continue
 		}
+		blankCombatPlayerNames(f)
 		switch event {
 		case "COMBAT_LOG_VERSION":
 			version = f[1]

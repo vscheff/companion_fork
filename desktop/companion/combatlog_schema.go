@@ -177,6 +177,18 @@ func combatGUIDKind(guid string) (string, bool) {
 	return "", false
 }
 
+func combatPlayerGUID(guid string) bool {
+	return combatPlayerRe.MatchString(guid) || combatPrivateGUID(guid)
+}
+
+func blankCombatPlayerNames(fields []string) {
+	for i := 0; i+1 < len(fields); i++ {
+		if combatPlayerGUID(fields[i]) && combatQuoted(fields[i+1]) {
+			fields[i+1] = `""`
+		}
+	}
+}
+
 type combatActor struct {
 	original string
 	guid     string
