@@ -90,6 +90,9 @@ func exportCombatLog(r io.Reader, census combatCensus) (combatLogExport, error) 
 			continue
 		}
 		stamp = strings.TrimPrefix(stamp, "\ufeff")
+		if combatIgnoredEvents[event] && combatTimestampRe.MatchString(stamp) {
+			continue
+		}
 		var fields [maxCombatFields]string
 		f := splitCombatFields(payload, fields[:0])
 		result := combatRecordInvalid

@@ -103,6 +103,19 @@ func combatNumber(s string) bool {
 	return err == nil && !math.IsNaN(n) && !math.IsInf(n, 0)
 }
 
+func combatIntList(s string) bool {
+	parts := strings.Split(s, "|")
+	if len(parts) > 8 {
+		return false
+	}
+	for _, part := range parts {
+		if !combatInt(part) {
+			return false
+		}
+	}
+	return true
+}
+
 func combatIntOrNil(s string) bool {
 	return s == "nil" || combatInt(s)
 }
@@ -195,10 +208,26 @@ var (
 	combatSpell         = combatFields{combatUint, combatLabel, combatMask}
 	combatMap           = combatFields{combatUint, combatLabel, combatNumber, combatNumber, combatNumber, combatNumber}
 	combatAbsorbAmounts = []combatFields{
-		{combatUint},
-		{combatUint, combatUint},
-		{combatUint, combatUint, combatBool},
-		{combatUint, combatBool, combatUint},
+		{combatInt},
+		{combatInt, combatUint},
+		{combatInt, combatUint, combatBool},
+		{combatInt, combatBool, combatUint},
+	}
+	combatIgnoredEvents = map[string]bool{
+		"COMBATANT_INFO":       true,
+		"EMOTE":                true,
+		"ZONE_CHANGE":          true,
+		"ENCOUNTER_START":      true,
+		"ENCOUNTER_END":        true,
+		"ENCHANT_APPLIED":      true,
+		"ENCHANT_REMOVED":      true,
+		"ENVIRONMENTAL_DAMAGE": true,
+		"WORLD_MARKER_PLACED":  true,
+		"WORLD_MARKER_REMOVED": true,
+		"CHALLENGE_MODE_START": true,
+		"CHALLENGE_MODE_END":   true,
+		"ARENA_MATCH_START":    true,
+		"ARENA_MATCH_END":      true,
 	}
 )
 
@@ -314,15 +343,16 @@ func filterCombatRecord(fields []string, version string, players *combatPlayers)
 			return combatRecordKept
 		}
 		return combatRecordInvalid
-	case "COMBATANT_INFO", "EMOTE":
-		if len(fields) > 1 && fields[1] != "" {
-			return combatRecordIgnored
-		}
+	}
+	if len(fields) < 9 {
 		return combatRecordInvalid
+	}
+	if !strings.HasPrefix(fields[1], "Creature-") && !strings.HasPrefix(fields[5], "Creature-") {
+		return combatRecordIgnored
 	}
 	layout := combatLayout(event)
 	isAbsorb := event == "SPELL_ABSORBED" || event == "SPELL_HEAL_ABSORBED"
-	if len(fields) < 9 || layout.suffixes == nil && !isAbsorb {
+	if layout.suffixes == nil && !isAbsorb {
 		return combatRecordInvalid
 	}
 	source, validSource := filterCombatActor(fields[1:5], players)
@@ -356,10 +386,13 @@ func filterCombatRecord(fields []string, version string, players *combatPlayers)
 		}
 		return result
 	}
-	if layout.advanced && filterCombatAdvanced(details, layout.suffixes, version, source, target) {
-		return result
+	if !layout.advanced {
+		return combatRecordInvalid
 	}
-	return combatRecordInvalid
+	if advanced := filterCombatAdvanced(details, layout.suffixes, version, source, target); advanced != combatRecordKept {
+		return advanced
+	}
+	return result
 }
 
 func (a combatActor) conflictsWith(b combatActor) bool {
@@ -406,18 +439,18 @@ func combatAdvancedWidths(version string) []int {
 	return nil
 }
 
-func filterCombatAdvanced(fields []string, suffixes []combatFields, version string, source, target combatActor) bool {
+func filterCombatAdvanced(fields []string, suffixes []combatFields, version string, source, target combatActor) combatRecordResult {
 	width := 0
 	for _, n := range combatAdvancedWidths(version) {
 		if len(fields) >= n && matchesCombatSuffix(fields[n:], suffixes) && validCombatAdvancedStats(fields[2:n]) {
 			if width != 0 {
-				return false
+				return combatRecordInvalid
 			}
 			width = n
 		}
 	}
 	if width == 0 {
-		return false
+		return combatRecordInvalid
 	}
 	unit, owner := fields[0], fields[1]
 	switch unit {
@@ -427,11 +460,11 @@ func filterCombatAdvanced(fields []string, suffixes []combatFields, version stri
 		fields[0] = target.guid
 	case noCombatActor, "nil":
 	default:
-		return false
+		return combatRecordInvalid
 	}
 	ownerKind, validOwner := combatGUIDKind(owner)
 	if !validOwner {
-		return false
+		return combatRecordInvalid
 	}
 	switch {
 	case owner == source.original:
@@ -448,20 +481,24 @@ func filterCombatAdvanced(fields []string, suffixes []combatFields, version stri
 	privateUnit := combatPrivateGUID(fields[0])
 	privateOwner := combatPrivateGUID(fields[1])
 	if privateOwner && !privateUnit && unit != noCombatActor && unit != "nil" {
-		return false
+		return combatRecordIgnored
 	}
 	if privateUnit {
 		fields[width-5], fields[width-4], fields[width-2] = "0.0", "0.0", "0.0"
 	}
-	return true
+	return combatRecordKept
 }
 
 func validCombatAdvancedStats(fields []string) bool {
 	numbers := len(fields) - 5
-	for _, field := range fields[:numbers] {
-		if !combatInt(field) {
-			return false
+	if numbers < 4 {
+		return false
+	}
+	for i, field := range fields[:numbers] {
+		if combatInt(field) || i >= numbers-4 && combatIntList(field) {
+			continue
 		}
+		return false
 	}
 	return combatNumber(fields[numbers]) && combatNumber(fields[numbers+1]) &&
 		combatUint(fields[numbers+2]) && combatNumber(fields[numbers+3]) && combatInt(fields[numbers+4])

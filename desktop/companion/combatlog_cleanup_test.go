@@ -120,7 +120,7 @@ func TestPruneCombatLogsRequiresCompleteExport(t *testing.T) {
 		{"malformed line", raw + "truncated log record\n", "imported", false},
 		{"malformed fields", raw + badQuote, "imported", false},
 		{"unsupported layout", raw + badLayout, "imported", false},
-		{"malformed non-mob record", raw + badNoMobLayout, "imported", false},
+		{"non-mob record with an unknown layout", raw + badNoMobLayout, "imported", true},
 		{"unknown event", raw + unknownEvent, "imported", false},
 		{"ambiguous advanced layout", raw + ambiguous, "imported", false},
 		{"event before first header", cast + raw, "imported", false},
@@ -265,6 +265,49 @@ func TestPruneCombatLogsRequiresCurrentDestination(t *testing.T) {
 	if got := checks.Load(); got != 0 {
 		t.Fatalf("polled a receipt from the other server %d time(s)", got)
 	}
+}
+
+func TestPruneCombatLogsDeletesRealisticLog(t *testing.T) {
+	stamp := func(clock string) string { return "11/24/2026 15:" + clock + "-6  " }
+	ownedNPC := "Creature-0-4238-2175-30777-157051-000053CB34"
+	raw := redactionHeader +
+		stamp("17:40.001") + `ZONE_CHANGE,0,"Elwynn Forest",0` + "\n" +
+		redactionMap +
+		stamp("17:48.138") + `COMBATANT_INFO,Player-9001-0AA10001,1,30,59,60,29,30,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,670,1488,[(105741,130470,2),(105708,130437,2)],(0,0,0,0),[(0,0,(),(),()),(49,1,(),(),()),(821,13,(41,0,0),(),())],[],0,0,0` + "\n" +
+		stamp("17:48.138") + `ENCOUNTER_START,3493,"Faldrim Anvilmar",1,5,3065` + "\n" +
+		stamp("17:50.866") + `SPELL_CAST_SUCCESS,` + redactionSource + "," + redactionNPC + `,6760,"Eviscerate",0x1,Player-9001-0AA10001,0000000000000000,454,491,172,0,184,0,0,0,3|4,37|3,100|5,35|3,-9113.77,-1077.49,1429,4.0882,1` + "\n" +
+		stamp("17:51.474") + `SPELL_ABSORBED,` + redactionNPC + "," + redactionTarget + "," + redactionTarget + `,386124,"Fel Armor",0x20,-829,5234,nil` + "\n" +
+		stamp("17:52.397") + `ENVIRONMENTAL_DAMAGE,0000000000000000,nil,0x80000000,0x80000000,` + redactionTarget + `,Player-9001-0AA10002,0000000000000000,475,488,171,0,360,0,0,0,0,185,185,0,-9403.33,-26.60,1429,1.3713,1,Fire,13,13,0,4,0,0,0,nil,nil,nil` + "\n" +
+		stamp("17:53.532") + `ENCHANT_APPLIED,` + redactionSource + "," + redactionTarget + `,"Stamina +2",2866,"Rough Bronze Cuirass"` + "\n" +
+		stamp("17:54.630") + `SPELL_AURA_APPLIED,Player-4217-2-70557-00000000005FC4C1,"Unknown",0x528,0x80000000,` + redactionTarget + `,1126,"Mark of the Wild",0x8,BUFF` + "\n" +
+		stamp("17:55.656") + `SWING_DAMAGE,` + ownedNPC + `,"Private Cole",0x10a28,0x80000000,` + redactionSource + "," + ownedNPC + `,Player-9001-0AA10001,19,116,0,0,68,0,0,0,1,0,0,0,8114.61,-3866.99,1726,4.9675,5,1,0,-1,1,0,0,0,nil,nil,nil` + "\n" +
+		stamp("18:17.389") + `ENCOUNTER_END,3493,"Faldrim Anvilmar",1,5,1,29259` + "\n" +
+		stamp("18:20.000") + `EMOTE,Creature-0-1111-0-2414-618-0000AB1234,"Sentry",0000000000000000,nil,"Sentry calls for help!"` + "\n"
+
+	export, err := exportCombatLog(strings.NewReader(raw), nil)
+	if err != nil || !export.complete || export.events != 2 {
+		t.Fatalf("export complete=%v events=%d err=%v", export.complete, export.events, err)
+	}
+	for _, want := range []string{"SPELL_CAST_SUCCESS,", ",3|4,37|3,100|5,35|3,", "SPELL_ABSORBED,", ",-829,5234,nil"} {
+		if !strings.Contains(string(export.data), want) {
+			t.Fatalf("export is missing %q:\n%s", want, export.data)
+		}
+	}
+	for _, gone := range []string{"ZONE_CHANGE", "COMBATANT_INFO", "ENCOUNTER_", "ENVIRONMENTAL_DAMAGE", "ENCHANT_APPLIED", "Mark of the Wild", "Private Cole", "EMOTE"} {
+		if strings.Contains(string(export.data), gone) {
+			t.Fatalf("export kept %q:\n%s", gone, export.data)
+		}
+	}
+
+	h := newCombatLogCleanupHarness(t, raw)
+	h.scan()
+	h.checkUpload(string(export.data))
+	h.checkReceipt("queued")
+	h.checkSource(raw)
+	h.restart()
+	h.poll("imported")
+	h.checkReceipt("imported")
+	h.checkDeleted()
 }
 
 type combatLogCleanupHarness struct {
