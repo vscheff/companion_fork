@@ -1,8 +1,10 @@
 package companion
 
 import (
+	"math"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -114,5 +116,50 @@ func TestLoadCombatCensusReadsBothLayouts(t *testing.T) {
 	}
 	if got := census.lookup("Beta-Gib-Normal-US", "6931"); got != 11 {
 		t.Errorf("unpacked druid = %d", got)
+	}
+}
+
+func TestCombatLogSkipsMalformedPackedCensus(t *testing.T) {
+	const keyPrefix = "us:retail:aegwynn:"
+	valid := packedRecord(keyPrefix+"alpha", 1000) + packedRecord(keyPrefix+"beta", 1000)
+	partial := strings.TrimSuffix(packedRecord(keyPrefix+"gamma", 1000), "0:")
+	following := packedRecord(keyPrefix+"delta", 1000)
+	players := []struct{ name, guid string }{
+		{"Alpha-Aegwynn-US", "Player-0-00000008"},
+		{"Beta-Aegwynn-US", "Player-0-00000008"},
+		{"Gamma-Aegwynn-US", anonymousPlayer},
+		{"Delta-Aegwynn-US", "Player-0-00000008"},
+	}
+	cases := []struct{ name, field string }{
+		{"invalid length", "x:abc"},
+		{"negative length", "-1:abc"},
+		{"truncated field", "4:abc"},
+		{"missing delimiter", "3abc"},
+		{"invalid delimiter", "3=abc"},
+		{"missing final field", ""},
+		{"maximum integer length", strconv.Itoa(math.MaxInt) + ":"},
+		{"out of range length", strconv.FormatUint(uint64(math.MaxInt)+1, 10) + ":"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			src := `WoWCensusDB = {
+["realms"] = { {
+["population"] = {
+["charactersPacked"] = { "MLC1", ` + luaQuote(valid+partial+tc.field) + `, ` + luaQuote(following) + ` },
+},
+} },
+}`
+			census := combatCensus{}
+			census.addSavedVariables([]byte(src))
+			for _, player := range players {
+				got := filteredClassLog(t, classCast(classActor(classPlayerA, player.name), `1,"Unknown Strike",0x1`), census)
+				if !strings.Contains(got, "SPELL_CAST_START,"+classActor(player.guid, "")) {
+					t.Errorf("%s: want %s with a blank player name:\n%s", player.name, player.guid, got)
+				}
+				if strings.Contains(got, player.name) || strings.Contains(got, classPlayerA) {
+					t.Errorf("%s: player identity survived redaction:\n%s", player.name, got)
+				}
+			}
+		})
 	}
 }

@@ -285,7 +285,7 @@ func (c combatCensus) addSavedVariables(src []byte) {
 					c.add(e.KeyString(), e.Value.Field("classFile").String(), realmID)
 				}
 			}
-			if packed, ok := pop.Field("charactersPacked").Array(); ok && len(packed) > 0 && packed[0].Value.String() == "MLC1" {
+			if packed, ok := pop.Field("charactersPacked").Array(); ok && len(packed) > 0 && packed[0].Value.String() == packedFormat {
 				for _, chunk := range packed[1:] {
 					c.addPacked(chunk.Value.String(), realmID)
 				}
@@ -295,22 +295,17 @@ func (c combatCensus) addSavedVariables(src []byte) {
 }
 
 func (c combatCensus) addPacked(chunk, realmID string) {
-	const fieldsPerRecord, classField = 16, 10
-	var record []string
-	for chunk != "" {
-		colon := strings.IndexByte(chunk, ':')
-		if colon < 0 {
-			return
+	const classField = 10
+	var record [packedFieldCount]string
+	cursor := 0
+	for cursor < len(chunk) {
+		for i := range record {
+			field, next, err := readPackedField(chunk, cursor)
+			if err != nil {
+				return
+			}
+			record[i], cursor = field, next
 		}
-		size, err := strconv.Atoi(chunk[:colon])
-		if err != nil || size < 0 || colon+1+size > len(chunk) {
-			return
-		}
-		record = append(record, chunk[colon+1:colon+1+size])
-		chunk = chunk[colon+1+size:]
-		if len(record) == fieldsPerRecord {
-			c.add(record[0], record[classField], realmID)
-			record = record[:0]
-		}
+		c.add(record[0], record[classField], realmID)
 	}
 }
